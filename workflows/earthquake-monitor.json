@@ -1,0 +1,208 @@
+{
+  "name": "Earthquake Monitor",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 1
+            }
+          ]
+        }
+      },
+      "id": "schedule-trigger",
+      "name": "Every 1 Minute",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1,
+      "position": [250, 300]
+    },
+    {
+      "parameters": {
+        "url": "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/all_hour.geojson",
+        "options": {}
+      },
+      "id": "http-request",
+      "name": "Get Earthquakes",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [450, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Process earthquake data\nconst data = $input.item.json;\nconst features = data.features || [];\n\n// Current time\nconst now = new Date().toISOString();\n\n// Extract information from each earthquake\nconst earthquakes = features.map(eq => ({\n  magnitude: eq.properties.mag,\n  place: eq.properties.place,\n  time: new Date(eq.properties.time).toISOString(),\n  url: eq.properties.url,\n  depth: eq.geometry.coordinates[2],\n  latitude: eq.geometry.coordinates[1],\n  longitude: eq.geometry.coordinates[0],\n  significance: eq.properties.sig\n}));\n\n// Sort by magnitude (strongest first)\nearthquakes.sort((a, b) => b.magnitude - a.magnitude);\n\n// Filter - only magnitude >= 2.5\nconst significantQuakes = earthquakes.filter(eq => eq.magnitude >= 2.5);\n\nreturn {\n  json: {\n    timestamp: now,\n    totalCount: earthquakes.length,\n    significantCount: significantQuakes.length,\n    earthquakes: significantQuakes.slice(0, 10), // Top 10\n    allEarthquakes: earthquakes\n  }\n};"
+      },
+      "id": "code-node",
+      "name": "Process Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [650, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Create log message\nconst data = $input.item.json;\n\nlet logMessage = `\\n${'='.repeat(80)}\\n`;\nlogMessage += `[${data.timestamp}]\\n`;\nlogMessage += `Earthquake Check - Found: ${data.totalCount} total, ${data.significantCount} significant (mag >= 2.5)\\n`;\n\nif (data.significantCount > 0) {\n  logMessage += `\\nTop Earthquakes (magnitude >= 2.5):\\n`;\n  logMessage += `${'-'.repeat(80)}\\n`;\n  \n  data.earthquakes.forEach((eq, index) => {\n    logMessage += `${index + 1}. Magnitude: ${eq.magnitude.toFixed(1)} | Location: ${eq.place}\\n`;\n    logMessage += `   Time: ${eq.time}\\n`;\n    logMessage += `   Depth: ${eq.depth.toFixed(1)} km | Coordinates: ${eq.latitude.toFixed(2)}, ${eq.longitude.toFixed(2)}\\n`;\n    logMessage += `   URL: ${eq.url}\\n\\n`;\n  });\n} else {\n  logMessage += `\\nNo significant earthquakes in the last hour.\\n`;\n}\n\nlogMessage += `${'='.repeat(80)}\\n`;\n\n// Convert to binary for writeBinaryFile node\nconst buffer = Buffer.from(logMessage, 'utf-8');\n\nreturn {\n  json: {},\n  binary: {\n    data: {\n      data: buffer.toString('base64'),\n      mimeType: 'text/plain',\n      fileName: 'earthquake_log.txt'\n    }\n  }\n};"
+      },
+      "id": "format-log",
+      "name": "Format Log",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [850, 400]
+    },
+    {
+      "parameters": {
+        "mode": "append",
+        "fileName": "=/home/node/logs/earthquake_log.txt",
+        "options": {}
+      },
+      "id": "write-file",
+      "name": "Write to Log",
+      "type": "n8n-nodes-base.writeBinaryFile",
+      "typeVersion": 1,
+      "position": [1050, 400]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=INSERT INTO earthquake_checks (check_timestamp, total_count, significant_count)\nVALUES ('{{ $json.timestamp }}', {{ $json.totalCount }}, {{ $json.significantCount }})\nRETURNING id;",
+        "options": {}
+      },
+      "id": "save-check",
+      "name": "Save Check to DB",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [850, 150],
+      "credentials": {
+        "postgres": {
+          "id": "earthquake_db_credentials",
+          "name": "Earthquake DB"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Prepare individual earthquakes for batch insert\nconst processedData = $node[\"Process Data\"].json;\nconst checkId = $input.item.json.id;\n\nconst earthquakes = processedData.earthquakes || [];\n\nif (earthquakes.length === 0) {\n  return [];\n}\n\nreturn earthquakes.map(eq => ({\n  json: {\n    check_id: checkId,\n    magnitude: eq.magnitude,\n    location: eq.place,\n    earthquake_time: eq.time,\n    depth_km: eq.depth,\n    latitude: eq.latitude,\n    longitude: eq.longitude,\n    url: eq.url,\n    significance: eq.significance\n  }\n}));"
+      },
+      "id": "prepare-earthquakes",
+      "name": "Prepare Earthquakes",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1050, 150]
+    },
+    {
+      "parameters": {
+        "operation": "insert",
+        "table": "earthquakes",
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "check_id": "={{ $json.check_id }}",
+            "magnitude": "={{ $json.magnitude }}",
+            "location": "={{ $json.location }}",
+            "earthquake_time": "={{ $json.earthquake_time }}",
+            "depth_km": "={{ $json.depth_km }}",
+            "latitude": "={{ $json.latitude }}",
+            "longitude": "={{ $json.longitude }}",
+            "url": "={{ $json.url }}",
+            "significance": "={{ $json.significance }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "save-earthquakes",
+      "name": "Save Earthquakes to DB",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [1250, 150],
+      "credentials": {
+        "postgres": {
+          "id": "earthquake_db_credentials",
+          "name": "Earthquake DB"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Every 1 Minute": {
+      "main": [
+        [
+          {
+            "node": "Get Earthquakes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Earthquakes": {
+      "main": [
+        [
+          {
+            "node": "Process Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Process Data": {
+      "main": [
+        [
+          {
+            "node": "Save Check to DB",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Format Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Check to DB": {
+      "main": [
+        [
+          {
+            "node": "Prepare Earthquakes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Earthquakes": {
+      "main": [
+        [
+          {
+            "node": "Save Earthquakes to DB",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Log": {
+      "main": [
+        [
+          {
+            "node": "Write to Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [],
+  "triggerCount": 0,
+  "updatedAt": "2025-11-17T00:00:00.000Z",
+  "versionId": "1"
+}
+

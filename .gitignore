@@ -1,0 +1,33 @@
+# n8n data
+.n8n/
+n8n_data/
+
+# Logs
+*.log
+earthquake_log.txt
+logs/
+
+# Environment variables
+.env
+.env.local
+
+# Docker
+docker-compose.override.yml
+
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Node
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
